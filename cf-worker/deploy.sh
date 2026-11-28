@@ -67,10 +67,20 @@ prepare_workdir() {
     cd "${WORK_DIR}"
 }
 
+# Wrangler v3/v4 未登录时 whoami 也会返回退出码 0，必须检查输出内容确认是否真的已登录
+is_cf_authed() {
+    local out="$1"
+    if printf '%s' "${out}" | grep -qiE "not authenticated|not logged in|please run.*login|authentication error|invalid.*token"; then
+        return 1
+    fi
+    printf '%s' "${out}" | grep -qiE "you are logged in|account id|[a-f0-9]{32}"
+}
+
 ensure_cf_login() {
     info "检查 Cloudflare 认证状态..."
     local whoami_out=""
-    if whoami_out="$(npx --yes wrangler whoami 2>&1)"; then
+    whoami_out="$(npx --yes wrangler whoami 2>&1 || true)"
+    if is_cf_authed "${whoami_out}"; then
         ok "当前已认证 Cloudflare 账号。"
         local switch_ans=""
         ask "直接回车继续使用当前账号，或输入 switch 切换其他 CF 账号/Token: " switch_ans
@@ -91,7 +101,8 @@ ensure_cf_login() {
 
     if [[ "${auth_mode}" == "2" ]]; then
         npx --yes wrangler login
-        if ! whoami_out="$(npx --yes wrangler whoami 2>&1)"; then
+        whoami_out="$(npx --yes wrangler whoami 2>&1 || true)"
+        if ! is_cf_authed "${whoami_out}"; then
             err "浏览器登录未成功，请重新运行并改用方式 1（API Token）。"
             exit 1
         fi
@@ -115,7 +126,8 @@ ensure_cf_login() {
             continue
         fi
         export CLOUDFLARE_API_TOKEN="${cf_token}"
-        if whoami_out="$(npx --yes wrangler whoami 2>&1)"; then
+        whoami_out="$(npx --yes wrangler whoami 2>&1 || true)"
+        if is_cf_authed "${whoami_out}"; then
             ok "Cloudflare API Token 验证成功！"
             select_account_if_multiple "${whoami_out}"
             break
