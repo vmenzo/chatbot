@@ -16,8 +16,6 @@
 
 ## 一键安装
 
-> 开源发布前，请将下方命令及 `install.sh` 顶部的 `YOUR_USERNAME/tg-relay-bot` 替换为你自己的 GitHub 仓库地址。
-
 ```bash
 sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/vmenzo/chatbot/main/install.sh)"
 ```
