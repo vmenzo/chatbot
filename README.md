@@ -19,8 +19,6 @@
 
 ## 方案一：VPS 一键部署（Python + systemd）
 
-> 开源发布前，请将下方命令及 `install.sh`、`cf-worker/deploy.sh` 顶部的 `YOUR_USERNAME/tg-relay-bot` 替换为你自己的 GitHub 仓库地址。
-
 ```bash
 sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/vmenzo/chatbot/main/install.sh)"
 ```
@@ -98,7 +96,6 @@ bash deploy.sh
 
 ## 安全提示
 
-- 切勿将包含真实 `BOT_TOKEN` 的 `.env` 文件或 `data.db` 提交到公开仓库。
 - 如果 Token 不慎泄露，请立即在 Telegram 中联系 `@BotFather` 执行 `/revoke` 重置。
 
 ## License
