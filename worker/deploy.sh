@@ -264,11 +264,24 @@ ok "依赖就绪：Wrangler ${WRANGLER_VERSION:-（版本未知）}"
 # ── 步骤 5：登录 Cloudflare ─────────────────────────────────────────
 step "步骤 5/9：登录 Cloudflare"
 info "正在检查 Cloudflare 登录状态……"
-if ! "${WRANGLER}" whoami >/dev/null 2>&1; then
-  echo "  Wrangler 尚未登录，请按提示完成登录授权。"
+# 只看 `wrangler whoami` 的退出码不可靠：未登录时它也可能返回成功，
+# 导致这里显示“已登录”，到第 6 步建 KV 时才报
+# “In a non-interactive environment, it's necessary to set a
+#  CLOUDFLARE_API_TOKEN …” 失败。所以用一次真实的 API 调用
+#（`kv namespace list`，第 6 步本来也要调）来验证登录是否真的有效。
+cf_api_ok() {
+  "${WRANGLER}" kv namespace list >/dev/null 2>&1
+}
+if ! cf_api_ok; then
+  echo "  Wrangler 尚未登录（或登录已失效），请按提示完成登录授权。"
   echo "  如果是在没有浏览器的服务器上运行，把下面打印出的登录链接"
   echo "  复制到自己的浏览器里打开即可。"
   "${WRANGLER}" login || die "Cloudflare 登录失败，请重试"
+  # 登录完再验一次：授权没落盘、Token 失效时，login 本身可能不报错，
+  # 别再放行到第 6 步才失败。
+  if ! cf_api_ok; then
+    die "登录后仍无法调用 Cloudflare API，请检查账号授权是否完成；非交互环境下也可以设置 CLOUDFLARE_API_TOKEN 后重试"
+  fi
 fi
 ok "已登录 Cloudflare"
 
