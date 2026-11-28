@@ -79,7 +79,6 @@ bot.example.com {
 
 ## 安全提示
 
-- 切勿将包含真实 `BOT_TOKEN` 的 `.env` 文件或 `data.db` 提交到公开仓库。
 - 如果 Token 不慎泄露，请立即在 Telegram 中联系 `@BotFather` 执行 `/revoke` 重置。
 
 ## License
