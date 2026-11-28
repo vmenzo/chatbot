@@ -554,7 +554,6 @@ async def handle_user_message(update: Update, context: ContextTypes.DEFAULT_TYPE
         admin_card = await send_long_message(context.bot, ADMIN_ID, admin_text)
     except Exception as e:
         # 发送失败不要直接丢掉消息：记日志，尽量通知管理员和用户各一次。
-        #（与 Worker 版发送后检查 .ok 的做法对等。）
         print(f"[WARN] 转发给管理员失败（用户 {user.id}）: {e}", file=sys.stderr, flush=True)
         try:
             await context.bot.send_message(

@@ -7,7 +7,7 @@
 - **双向转发**：用户发来的文字、图片、文件，原样转给管理员；管理员回复那条消息，就原样转回给用户。
 - **封禁管理**：`/ban` 封禁骚扰用户，`/unban` 解封，`/banlist` 查看封禁列表，`/who` 识别消息来自哪个用户。
 - **暂停与恢复**：`/stop` 暂停转发，`/resume` 恢复。
-- **运行状态**：`/status` 查看运行状态，`/log` 查看最近日志，`/restart` 重启服务（仅 Python 版）。
+- **运行状态**：`/status` 查看运行状态，`/log` 查看最近日志，`/restart` 重启服务。
 
 ## 收发是什么样的
 
@@ -17,17 +17,16 @@
 - 第二行是北京时间
 - 下面是消息内容；图片、文件会原样跟在下面
 
-管理员直接**回复这张卡片**就能回给用户，不用记用户 ID，也不用输任何命令。Python 版和 Workers 版的对话框是一样的。
+管理员直接**回复这张卡片**就能回给用户，不用记用户 ID，也不用输任何命令。
 
-## 三种部署方式怎么选
+## 两种部署方式怎么选
 
 | 方式 | 适合谁 | 需要什么 |
 | --- | --- | --- |
 | Python long polling（默认） | 有一台 VPS，想省事 | Debian / Ubuntu 服务器、root 权限 |
 | Python webhook | 有公网 HTTPS 入口的服务器 | 域名、HTTPS |
-| Cloudflare Workers | 不想养服务器 | Cloudflare 账号（免费版即可）、Node.js |
 
-三种方式跑的是同一个机器人，功能基本一致。**同一个 Bot 同一时间只能用一种方式**：polling 和 webhook 会冲突，换方式之前要先停掉正在跑的那一边。
+两种方式跑的是同一个机器人，功能基本一致。**同一个 Bot 同一时间只能用一种方式**：polling 和 webhook 会冲突，换方式之前要先停掉正在跑的那一边。
 
 开始之前，请先准备好下面两样东西：
 
@@ -89,8 +88,6 @@ https://example.com/telegram
 
 - long polling：只下载 `chatbot.py` 和 `requirements.txt`
 - webhook：下载 `chatbot.py`、`requirements.txt` 和 `requirements-webhook.txt`
-
-一行安装不会下载 Cloudflare Workers 目录（`worker/`）。
 
 ### 装完之后
 
@@ -175,115 +172,9 @@ python chatbot.py
 
 ---
 
-## 方式三：Cloudflare Workers 部署（无服务器）
-
-Worker 版本在 `worker/` 目录，使用 Telegram webhook，不依赖 Python 或 systemd，状态（封禁列表、消息映射、暂停状态）保存到 Cloudflare KV。
-
-### 要求
-
-- Node.js 18+ 和 npm（本地电脑上用，部署完就不需要了）
-- 一个 Cloudflare 账号（免费版即可，没有先去 <https://dash.cloudflare.com/sign-up> 注册）
-
-### 一键部署（推荐）
-
-```bash
-cd worker
-bash deploy.sh
-```
-
-如果本地还没有仓库代码，先用下面这一条命令拉下来、进目录、部署一次做完：
-
-```bash
-git clone https://github.com/vmenzo/chatbot.git && cd chatbot/worker && bash deploy.sh
-```
-
-没有 git 也可以去仓库页面下载 ZIP，解压后进 `worker` 目录跑 `bash deploy.sh`。
-
-部署脚本分 9 步走完，全程有中文提示：
-
-1. 检查运行环境（Node.js、npm、curl）
-2. 收集配置（下面这几项）
-3. 部署前确认（先给你看一张汇总表，确认了才动手）
-4. 安装依赖（Wrangler，Cloudflare 官方命令行工具）
-5. 登录 Cloudflare（第一次需要浏览器授权；在没有浏览器的服务器上运行时，把打印出的登录链接复制到自己的浏览器里打开）
-6. 查找或创建 KV namespace，生成 `wrangler.toml`
-7. 写入 Worker secrets
-8. 部署 Worker 到 Cloudflare
-9. 设置 Telegram webhook 并同步命令菜单
-
-部署时会问你：
-
-- Cloudflare Worker 名称（默认 `telegram-chatbot`，只能用小写字母、数字和连字符）
-- Telegram Bot Token（输入时不回显；格式不对会提醒你重贴）
-- 管理员 Telegram 数字 ID（只接受纯数字）
-- 管理员显示名（可选，留空则使用“管理员”）
-- Webhook Secret（可选，留空则自动生成）
-- Worker 域名（可选）
-
-关于域名：
-
-- 留空则使用 Cloudflare 分配的 workers.dev 地址，例如 `telegram-chatbot.你的名字.workers.dev`，部署后自动识别。
-- 如果填自己的域名（例如 `bot.example.com`），该域名必须已经托管在 Cloudflare 上（DNS 在 Cloudflare），脚本会把它绑定到 Worker。
-
-Bot Token 会以加密的 secret 形式保存在 Cloudflare，不会保存到 `wrangler.toml` 或仓库文件里。
-
-部署完成后，机器人运行在 Cloudflare 的服务器上，**本地电脑可以关机**，不影响运行。但请保留 `worker/` 目录（代码和 `wrangler.toml`），以后改代码、改配置，重新跑一次 `bash deploy.sh` 即可重新部署。
-
-### 部署之后
-
-```bash
-# 实时查看日志（在 worker 目录下运行）
-npx wrangler tail
-
-# 重新部署（改代码、改配置后都用它）
-bash deploy.sh
-
-# 删除 Worker
-npx wrangler delete --name telegram-chatbot
-```
-
-### 手动部署
-
-也可以不用部署脚本，自己一步一步来（但命令菜单同步要自己补，推荐直接用 `bash deploy.sh`）。
-
-先创建 KV：
-
-```bash
-cd worker
-npx wrangler kv namespace create CHATBOT_KV
-cp wrangler.example.toml wrangler.toml
-```
-
-把命令输出的 KV namespace id 填到 `wrangler.toml` 里。
-
-设置密钥（每条都会提示你输入对应的值）：
-
-```bash
-npx wrangler secret put TELEGRAM_BOT_TOKEN
-npx wrangler secret put TELEGRAM_ADMIN_ID
-npx wrangler secret put ADMIN_DISPLAY_NAME
-npx wrangler secret put WEBHOOK_SECRET
-```
-
-部署：
-
-```bash
-npx wrangler deploy
-```
-
-部署后设置 Telegram webhook。`WEBHOOK_SECRET` 既作为 Telegram secret token，也可以放在路径末尾：
-
-```bash
-curl "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/setWebhook" \
-  -d "url=https://你的-worker域名/${WEBHOOK_SECRET}" \
-  -d "secret_token=${WEBHOOK_SECRET}"
-```
-
----
-
 ## 命令菜单
 
-### 用户命令（三种方式都有）
+### 用户命令
 
 | 命令 | 作用 |
 | --- | --- |
@@ -294,17 +185,17 @@ curl "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/setWebhook" \
 
 ### 管理员命令
 
-| 命令 | 作用 | Workers 版 |
-| --- | --- | --- |
-| `/status` | 运行状态 | 支持 |
-| `/log` | 最近日志 | 不支持（没有 systemd，去 Cloudflare 控制台看日志） |
-| `/stop` | 暂停转发 | 支持 |
-| `/resume` | 恢复转发 | 支持 |
-| `/ban` | 封禁用户（回复用户卡片发送，或 `/ban 用户ID`） | 支持 |
-| `/unban` | 解除封禁 | 支持 |
-| `/banlist` | 封禁列表 | 支持 |
-| `/who` | 识别被回复消息来自哪个用户 | 支持 |
-| `/restart` | 重启服务 | 不支持（重新部署即可） |
+| 命令 | 作用 |
+| --- | --- |
+| `/status` | 运行状态 |
+| `/log` | 最近日志 |
+| `/stop` | 暂停转发 |
+| `/resume` | 恢复转发 |
+| `/ban` | 封禁用户（回复用户卡片发送，或 `/ban 用户ID`） |
+| `/unban` | 解除封禁 |
+| `/banlist` | 封禁列表 |
+| `/who` | 识别被回复消息来自哪个用户 |
+| `/restart` | 重启服务 |
 
 ---
 
@@ -312,8 +203,7 @@ curl "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/setWebhook" \
 
 **收不到用户消息了怎么办？**
 
-- Python 版：先看服务在不在跑：`systemctl status chatbot.service`，再看日志：`journalctl -u chatbot.service -f`。
-- Workers 版：看 Cloudflare 控制台的日志，或本地跑 `npx wrangler tail`。也可以检查 webhook 是否还在：
+先看服务在不在跑：`systemctl status chatbot.service`，再看日志：`journalctl -u chatbot.service -f`。webhook 模式还可以检查 webhook 是否还在：
 
 ```bash
 curl "https://api.telegram.org/bot<你的Token>/getWebhookInfo"
@@ -321,16 +211,15 @@ curl "https://api.telegram.org/bot<你的Token>/getWebhookInfo"
 
 **换了部署方式，机器人没反应？**
 
-同一个 Bot 同一时间只能用一种方式。如果之前是 polling，改成 webhook 后要停掉原来跑着的 Python 服务；如果之前是 webhook，改回 polling 之前要先删掉 webhook（部署 Workers 时设的 webhook 会一直留着，polling 收不到消息）。
+同一个 Bot 同一时间只能用一种方式。如果之前是 polling，改成 webhook 后要停掉原来跑着的 Python 服务；如果之前是 webhook，改回 polling 之前要先删掉 webhook（之前设的 webhook 会一直留着，polling 收不到消息）。
 
 **换 Token 或管理员 ID 怎么办？**
 
-- Python 版：改 `/etc/chatbot.env`，再 `systemctl restart chatbot.service`。
-- Workers 版：重新跑一次 `bash deploy.sh`，或单独改一项：`npx wrangler secret put TELEGRAM_BOT_TOKEN`。
+改 `/etc/chatbot.env`，再 `systemctl restart chatbot.service`。
 
 **换 Webhook Secret 怎么办？**
 
-Secret 既放在 webhook 地址的路径末尾，也作为 `secret_token` 传给 Telegram，轮换时两处要一起换。最省事是重新跑一次 `bash deploy.sh`，Secret 那一步留空就会自动生成新的并同步好；不要只改一处。
+Secret 既放在 webhook 地址的路径末尾，也作为 `secret_token` 传给 Telegram，轮换时两处要一起换。改 `/etc/chatbot.env` 里的 `CHATBOT_WEBHOOK_SECRET`，再 `systemctl restart chatbot.service`，启动时会重新设置 webhook。
 
 **管理员回复没有转给用户？**
 
@@ -346,9 +235,4 @@ install.sh                Python 版一键安装脚本
 requirements.txt          Python 版依赖
 requirements-webhook.txt  Python webhook 版额外依赖
 .env.example              Python 版配置模板
-worker/
-  deploy.sh               Workers 版一键部署脚本
-  src/index.js            Workers 版主程序
-  package.json            Workers 版依赖（Wrangler）
-  wrangler.example.toml   wrangler.toml 模板
 ```

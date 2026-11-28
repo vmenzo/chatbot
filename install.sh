@@ -254,7 +254,7 @@ case "${MODE_CHOICE:-1}" in
       if [[ -z "${WEBHOOK_SECRET}" ]]; then
         break
       fi
-      # 格式与 deploy.sh 一致：字母、数字、下划线、连字符，1-256 位。
+      # 格式：字母、数字、下划线、连字符，1-256 位。
       if [[ "${WEBHOOK_SECRET}" =~ ^[A-Za-z0-9_-]{1,256}$ ]]; then
         break
       fi
@@ -348,7 +348,7 @@ install_project_file() {
   # 一行安装时脚本来自标准输入，BASH_SOURCE 为空，此时不要在当前目录找
   # 同名文件（否则会静默装上目录里旧的 chatbot.py），直接从 GitHub 下载。
   # 只有脚本所在目录像项目根目录时才用本地文件：至少要有两个项目标记文件
-  #（README.md、requirements.txt、worker/deploy.sh）。否则（比如脚本被下载
+  #（README.md、requirements.txt、.env.example）。否则（比如脚本被下载
   # 到 /tmp，旁边恰好有个旧 chatbot.py）跳过本地查找，从 GitHub 下载，
   # 避免静默装上过期的旧文件。
   if [[ -n "${BASH_SOURCE[0]:-}" && "${BASH_SOURCE[0]}" != "-" ]]; then
@@ -356,7 +356,7 @@ install_project_file() {
     script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
     [[ -f "${script_dir}/README.md" ]] && markers=$((markers + 1))
     [[ -f "${script_dir}/requirements.txt" ]] && markers=$((markers + 1))
-    [[ -f "${script_dir}/worker/deploy.sh" ]] && markers=$((markers + 1))
+    [[ -f "${script_dir}/.env.example" ]] && markers=$((markers + 1))
     if (( markers >= 2 )); then
       source_file="${script_dir}/${filename}"
     fi
