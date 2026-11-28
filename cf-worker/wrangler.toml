@@ -1,0 +1,19 @@
+name = "tg-relay-bot"
+main = "worker.js"
+compatibility_date = "2024-11-01"
+
+# 使用 deploy.sh 一键部署时会自动创建 KV 并替换下方 id
+# 手动部署请在 Cloudflare 后台创建 KV 命名空间并填入 id
+[[kv_namespaces]]
+binding = "BOT_KV"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+
+# 普通配置（支持 \n 换行）；敏感配置 BOT_TOKEN / ADMIN_ID / WEBHOOK_SECRET 请使用 wrangler secret put 或 CF 后台加密变量设置
+[vars]
+START_GREETING = "你好！请直接发送您的问题或信息，我会第一时间转达。"
+ADMIN_GREETING = "👋 管理员您好！双向回复机器人（CF Workers 版）已启动，准备接收消息。"
+BOT_ABOUT = "🛠 这里是双向私聊机器人。\\n\\n请直接发送消息，管理员看到后会第一时间回复。"
+HELP_TEXT = "💡 <b>使用说明</b>\\n\\n本机器人用于与管理员直接沟通。您无需使用任何特殊格式，直接向我发送：\\n• 文字消息\\n• 报错截图 / 照片\\n• 日志文件\\n\\n管理员看到后会第一时间回复您。"
+TIMEZONE_OFFSET = "8"
+BAN_SILENT = "true"
+MSG_MAP_RETENTION_DAYS = "90"

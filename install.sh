@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # Telegram 双向私聊转发机器人 - 一键安装与管理脚本
-# 支持 Polling / Webhook 双模式，支持 Debian / Ubuntu / CentOS / Rocky / AlmaLinux
+# 支持 Polling / Webhook 双模式、菜单一键多开/多账号隔离部署
+# 支持 Debian / Ubuntu / CentOS / Rocky / AlmaLinux (systemd)
 # 开源发布前，请将下方 REPO_RAW_URL 修改为你自己的 GitHub 仓库 Raw 地址
 # ==============================================================================
 
@@ -10,10 +11,32 @@ set -euo pipefail
 # 开源仓库地址（发布到 GitHub 后替换为你的用户名和仓库名）
 REPO_RAW_URL="${REPO_RAW_URL:-https://raw.githubusercontent.com/YOUR_USERNAME/tg-relay-bot/main}"
 
-INSTALL_DIR="${INSTALL_DIR:-/opt/tg-relay-bot}"
-SERVICE_NAME="${SERVICE_NAME:-chatbot.service}"
-SHORTCUT_BIN="/usr/local/bin/tgbot"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || pwd)"
+
+# 若通过某实例目录内的快捷命令启动，自动识别该实例的目录与服务名（支持多开隔离）
+if [[ -z "${INSTALL_DIR:-}" && -f "${SCRIPT_DIR}/.env" && -f "${SCRIPT_DIR}/bot.py" ]]; then
+    INSTALL_DIR="${SCRIPT_DIR}"
+fi
+INSTALL_DIR="${INSTALL_DIR:-/opt/tg-relay-bot}"
+
+if [[ -z "${SERVICE_NAME:-}" && -f "${INSTALL_DIR}/.env" ]]; then
+    _env_svc="$(grep -E '^SERVICE_NAME=' "${INSTALL_DIR}/.env" | tail -n 1 | cut -d= -f2- | tr -d "\"'" || true)"
+    SERVICE_NAME="${_env_svc:-chatbot.service}"
+fi
+SERVICE_NAME="${SERVICE_NAME:-chatbot.service}"
+[[ "${SERVICE_NAME}" == *.service ]] || SERVICE_NAME="${SERVICE_NAME}.service"
+
+# 默认实例快捷命令为 tgbot；多开实例自动生成独立快捷命令 tgbot-<实例名>
+if [[ -z "${SHORTCUT_BIN:-}" ]]; then
+    if [[ "${SERVICE_NAME}" == "chatbot.service" ]]; then
+        SHORTCUT_BIN="/usr/local/bin/tgbot"
+    else
+        _short_id="${SERVICE_NAME%.service}"
+        _short_id="${_short_id#chatbot-}"
+        SHORTCUT_BIN="/usr/local/bin/tgbot-${_short_id}"
+    fi
+fi
+SHORTCUT_NAME="$(basename "${SHORTCUT_BIN}")"
 
 # 颜色定义
 RED='\033[0;31m'
@@ -189,7 +212,7 @@ configure_env() {
     cur_wh_key="$(get_env_val "${env_file}" "WEBHOOK_KEY" "")"
 
     echo ""
-    echo -e "${BOLD}========== 机器人配置向导（直接回车保留当前/默认值） ==========${NC}"
+    echo -e "${BOLD}========== 机器人配置向导（实例: ${SERVICE_NAME}，回车保留当前值） ==========${NC}"
 
     # 1. BOT_TOKEN
     local bot_token=""
@@ -272,7 +295,7 @@ configure_env() {
         wh_listen="${wh_listen:-$cur_wh_listen}"
 
         while true; do
-            ask "   本地监听端口 [默认: ${cur_wh_port}]: " wh_port
+            ask "   本地监听端口（多开时请使用不同端口）[默认: ${cur_wh_port}]: " wh_port
             wh_port="${wh_port:-$cur_wh_port}"
             if [[ "${wh_port}" =~ ^[0-9]+$ ]] && (( wh_port >= 1 && wh_port <= 65535 )); then
                 break
@@ -280,7 +303,7 @@ configure_env() {
             warn "端口必须是 1-65535 之间的数字。"
         done
 
-        ask "   回调路径 (不含前导斜杠) [默认: ${cur_wh_path}]: " wh_path
+        ask "   回调路径 (不含前导斜杠，多开可设为 webhook2) [默认: ${cur_wh_path}]: " wh_path
         wh_path="${wh_path:-$cur_wh_path}"
         wh_path="${wh_path#/}"
 
@@ -379,10 +402,9 @@ setup_systemd_service() {
     local unit_file="/etc/systemd/system/${SERVICE_NAME}"
     info "写入 systemd 服务文件 ${unit_file}..."
 
-    # bot.py 自动读取同目录下的 .env，避免不同版本 systemd EnvironmentFile 引号转义差异
     cat > "${unit_file}" <<EOF
 [Unit]
-Description=Telegram Two-Way Relay Bot
+Description=Telegram Two-Way Relay Bot (${SERVICE_NAME})
 After=network-online.target
 Wants=network-online.target
 
@@ -426,8 +448,75 @@ do_install() {
     ok "安装全部完成！"
     echo -e "  • 安装目录：${CYAN}${INSTALL_DIR}${NC}"
     echo -e "  • 服务名称：${CYAN}${SERVICE_NAME}${NC}"
-    echo -e "  • 快捷管理：随时输入 ${GREEN}tgbot${NC} 打开管理菜单（可随时修改 Token / ID / 欢迎语 / 切换 Webhook）"
+    echo -e "  • 快捷管理：随时输入 ${GREEN}${SHORTCUT_NAME}${NC} 打开管理菜单（可随时修改 Token / ID / 欢迎语 / 切换 Webhook）"
     echo -e "  • 在 Telegram 给机器人发送 ${GREEN}/start${NC} 或 ${GREEN}/help${NC} 开始使用"
+}
+
+do_add_instance() {
+    require_root
+    require_systemd
+    echo ""
+    echo -e "${BOLD}========== 新增机器人实例（多开 / 多账号） ==========${NC}"
+    local inst_name=""
+    while true; do
+        ask "请输入新实例名称（仅小写字母/数字/连字符，例如 bot2、kefu）: " inst_name
+        if [[ "${inst_name}" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]]; then
+            break
+        fi
+        warn "实例名称只能包含小写字母、数字和连字符(-)，且以字母或数字开头。"
+    done
+
+    local new_dir="/opt/tg-relay-bot-${inst_name}"
+    local new_svc="chatbot-${inst_name}.service"
+    local new_bin="/usr/local/bin/tgbot-${inst_name}"
+
+    if [[ -d "${new_dir}" ]]; then
+        warn "目录 ${new_dir} 已存在，继续将覆盖/更新该实例。"
+        local cont=""
+        ask "是否继续？(y/N): " cont
+        if [[ ! "${cont}" =~ ^[Yy]$ ]]; then
+            info "已取消新增实例。"
+            return
+        fi
+    fi
+
+    info "即将部署独立实例：目录=${new_dir}，服务=${new_svc}，快捷命令=tgbot-${inst_name}"
+    local self_script="${INSTALL_DIR}/install.sh"
+    [[ -f "${self_script}" ]] || self_script="${BASH_SOURCE[0]}"
+
+    INSTALL_DIR="${new_dir}" SERVICE_NAME="${new_svc}" SHORTCUT_BIN="${new_bin}" \
+        bash "${self_script}" install
+}
+
+do_list_instances() {
+    echo ""
+    echo -e "${BOLD}${CYAN}========== 本机已部署的机器人实例 ==========${NC}"
+    local found=0
+    shopt -s nullglob
+    for unit in /etc/systemd/system/chatbot*.service; do
+        found=1
+        local svc_name
+        svc_name="$(basename "${unit}")"
+        local active_st
+        active_st="$(systemctl is-active "${svc_name}" 2>/dev/null || true)"
+        local wdir
+        wdir="$(grep -E '^WorkingDirectory=' "${unit}" | cut -d= -f2- || echo "未知")"
+        local cmd_name="tgbot"
+        if [[ "${svc_name}" != "chatbot.service" ]]; then
+            local sid="${svc_name%.service}"
+            sid="${sid#chatbot-}"
+            cmd_name="tgbot-${sid}"
+        fi
+        if [[ "${active_st}" == "active" ]]; then
+            echo -e "  🟢 ${BOLD}${svc_name}${NC} | 状态: ${GREEN}运行中${NC} | 目录: ${CYAN}${wdir}${NC} | 管理命令: ${GREEN}${cmd_name}${NC}"
+        else
+            echo -e "  ⚪ ${BOLD}${svc_name}${NC} | 状态: ${YELLOW}${active_st:-未知}${NC} | 目录: ${CYAN}${wdir}${NC} | 管理命令: ${GREEN}${cmd_name}${NC}"
+        fi
+    done
+    shopt -u nullglob
+    if (( found == 0 )); then
+        info "当前未检测到已安装的机器人服务。"
+    fi
 }
 
 do_update() {
@@ -437,7 +526,6 @@ do_update() {
         err "未检测到已安装目录 ${INSTALL_DIR}，请先执行安装。"
         exit 1
     fi
-    # 更新时默认强制从远端仓库拉取最新版（原子替换，断网不会损坏现有文件）
     fetch_project_files "true"
     "${INSTALL_DIR}/venv/bin/pip" install -r "${INSTALL_DIR}/requirements.txt" -q
     systemctl restart "${SERVICE_NAME}"
@@ -499,20 +587,23 @@ do_uninstall() {
 
 show_menu() {
     echo ""
-    echo -e "${BOLD}${CYAN}========================================${NC}"
-    echo -e "${BOLD}${CYAN}   Telegram 双向转发机器人 管理面板     ${NC}"
-    echo -e "${BOLD}${CYAN}========================================${NC}"
-    echo "  1. 安装 / 重装机器人"
+    echo -e "${BOLD}${CYAN}============================================${NC}"
+    echo -e "${BOLD}${CYAN}  Telegram 双向转发机器人 管理面板          ${NC}"
+    echo -e "${CYAN}  当前实例：${SERVICE_NAME} (${INSTALL_DIR})${NC}"
+    echo -e "${BOLD}${CYAN}============================================${NC}"
+    echo "  1. 安装 / 重装当前实例"
     echo "  2. 修改配置（Token / ID / 欢迎语 / Webhook）"
     echo "  3. 更新脚本与依赖"
     echo "  4. 查看运行状态"
     echo "  5. 查看实时日志"
     echo "  6. 重启服务"
-    echo "  7. 卸载机器人"
+    echo "  7. 卸载当前实例"
+    echo "  8. 新增部署一个机器人（多开 / 多账号）"
+    echo "  9. 查看本机所有已部署实例"
     echo "  0. 退出"
-    echo -e "${CYAN}----------------------------------------${NC}"
+    echo -e "${CYAN}--------------------------------------------${NC}"
     local choice=""
-    ask "请选择操作 [0-7]: " choice
+    ask "请选择操作 [0-9]: " choice
     case "${choice}" in
         1) do_install ;;
         2) do_reconfig ;;
@@ -521,14 +612,18 @@ show_menu() {
         5) do_logs ;;
         6) do_restart ;;
         7) do_uninstall ;;
+        8) do_add_instance ;;
+        9) do_list_instances ;;
         0) exit 0 ;;
-        *) warn "无效选项，请输入 0-7。" ;;
+        *) warn "无效选项，请输入 0-9。" ;;
     esac
 }
 
 # 支持命令行子命令或交互式菜单
 case "${1:-menu}" in
     install)   do_install ;;
+    add)       do_add_instance ;;
+    list)      do_list_instances ;;
     update)    do_update ;;
     config)    do_reconfig ;;
     status)    do_status ;;
@@ -537,7 +632,7 @@ case "${1:-menu}" in
     uninstall) do_uninstall ;;
     menu)      show_menu ;;
     *)
-        echo "用法: $0 [install|update|config|status|logs|restart|uninstall|menu]"
+        echo "用法: $0 [install|add|list|update|config|status|logs|restart|uninstall|menu]"
         exit 1
         ;;
 esac
