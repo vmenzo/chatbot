@@ -56,7 +56,7 @@ location /webhook {
 前置要求：任意终端装有 **Node.js 18+** 和 Cloudflare 免费账号（无浏览器 VPS 默认支持直接粘贴 CF API Token 完成认证）。
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/YOUR_USERNAME/tg-relay-bot/main/cf-worker/deploy.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/vmenzo/chatbot/main/cf-worker/deploy.sh)
 ```
 
 或进入克隆后的 `cf-worker/` 目录运行：
