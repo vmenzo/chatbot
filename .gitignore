@@ -1,7 +1,13 @@
-__pycache__/
-*.pyc
-*.pyo
-*.log
+# 敏感配置与运行数据（切勿提交到公开仓库）
 .env
-banned_users.json
-admin_message_map.json
+data.db
+data.db-shm
+data.db-wal
+
+# Python 虚拟环境与缓存
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*.log
+.DS_Store
