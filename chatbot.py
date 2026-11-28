@@ -10,26 +10,90 @@ from pathlib import Path
 from datetime import timedelta
 from typing import Optional
 
-from telegram import Update, BotCommand, BotCommandScopeDefault, BotCommandScopeChat
-from telegram.ext import (
-    ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes
-)
+try:
+    from telegram import Update, BotCommand, BotCommandScopeDefault, BotCommandScopeChat
+    from telegram.ext import (
+        ApplicationBuilder, CommandHandler, MessageHandler, filters, ContextTypes
+    )
+except ModuleNotFoundError as e:
+    print(f"[ERROR] 缺少 Python 依赖 {e.name}，请先安装依赖：pip install -r requirements.txt（或重新运行 install.sh）。", file=sys.stderr, flush=True)
+    sys.exit(2)
 
 # ================= 配置区 =================
-TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
-ADMIN_ID = int(os.environ["TELEGRAM_ADMIN_ID"])
+# 环境变量缺失 / 格式错时给一句人话再退出，不要直接抛 KeyError / ValueError
+# 让 systemd 反复重启、日志里只有一串 traceback。
+def _required_env(name: str) -> str:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        print(f"[ERROR] 缺少必填环境变量 {name}，请检查配置文件（/etc/chatbot.env）或启动时的环境变量。", file=sys.stderr, flush=True)
+        sys.exit(2)
+    return value
+
+TOKEN = _required_env("TELEGRAM_BOT_TOKEN")
+try:
+    ADMIN_ID = int(_required_env("TELEGRAM_ADMIN_ID"))
+except ValueError:
+    print("[ERROR] TELEGRAM_ADMIN_ID 必须是纯数字（不是 @用户名），请检查配置文件。", file=sys.stderr, flush=True)
+    sys.exit(2)
+try:
+    _WEBHOOK_PORT_RAW = os.environ.get("CHATBOT_WEBHOOK_PORT", "8080")
+    WEBHOOK_PORT = int(str(_WEBHOOK_PORT_RAW).strip())
+    if not 1 <= WEBHOOK_PORT <= 65535:
+        raise ValueError
+except ValueError:
+    print("[ERROR] CHATBOT_WEBHOOK_PORT 必须是 1-65535 的数字，请检查配置文件。", file=sys.stderr, flush=True)
+    sys.exit(2)
 SERVICE_NAME = os.environ.get("CHATBOT_SERVICE_NAME", "chatbot.service")
 DATA_DIR = Path(os.environ.get("CHATBOT_DATA_DIR", Path(__file__).resolve().parent))
 BAN_FILE = DATA_DIR / "banned_users.json"
 MESSAGE_MAP_FILE = DATA_DIR / "admin_message_map.json"
+PAUSED_FILE = DATA_DIR / "paused.json"
 ADMIN_DISPLAY_NAME = os.environ.get("ADMIN_DISPLAY_NAME", "").strip()
 CHATBOT_MODE = os.environ.get("CHATBOT_MODE", "polling").strip().lower()
 WEBHOOK_LISTEN = os.environ.get("CHATBOT_WEBHOOK_LISTEN", "0.0.0.0")
-WEBHOOK_PORT = int(os.environ.get("CHATBOT_WEBHOOK_PORT", "8080"))
 WEBHOOK_PATH = os.environ.get("CHATBOT_WEBHOOK_PATH", "telegram").strip("/")
 WEBHOOK_URL = os.environ.get("CHATBOT_WEBHOOK_URL", "").strip()
 WEBHOOK_SECRET = os.environ.get("CHATBOT_WEBHOOK_SECRET", "").strip() or None
 # ==========================================
+
+# 原子写文件：先写临时文件再 os.replace，避免中途崩了把原文件写坏。
+# 封禁列表 / 消息映射 / 暂停状态都走这里。
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    tmp_path.write_text(text, encoding="utf-8")
+    os.replace(tmp_path, path)
+
+
+def load_paused() -> bool:
+    try:
+        return bool(json.loads(PAUSED_FILE.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        return False
+    except Exception as e:
+        try:
+            if PAUSED_FILE.exists():
+                stamp = time.strftime("%Y%m%d_%H%M%S")
+                PAUSED_FILE.rename(PAUSED_FILE.with_name(f"{PAUSED_FILE.name}.corrupt-{stamp}"))
+        except Exception:
+            pass
+        print(f"[WARN] 读取暂停状态失败（损坏文件已备份）: {e}", file=sys.stderr, flush=True)
+        return False
+
+
+def save_paused(paused: bool) -> None:
+    _atomic_write_text(PAUSED_FILE, json.dumps(bool(paused), ensure_ascii=False))
+
+
+def get_paused(context: ContextTypes.DEFAULT_TYPE) -> bool:
+    if "paused" not in context.bot_data:
+        context.bot_data["paused"] = load_paused()
+    return bool(context.bot_data["paused"])
+
+
+def set_paused(context: ContextTypes.DEFAULT_TYPE, paused: bool) -> None:
+    context.bot_data["paused"] = bool(paused)
+    save_paused(bool(paused))
 
 
 def load_banned_users() -> set[int]:
@@ -51,10 +115,9 @@ def load_banned_users() -> set[int]:
 
 
 def save_banned_users(user_ids: set[int]) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    BAN_FILE.write_text(
+    _atomic_write_text(
+        BAN_FILE,
         json.dumps(sorted(user_ids), ensure_ascii=False, indent=2),
-        encoding="utf-8",
     )
 
 
@@ -83,13 +146,12 @@ def load_message_map() -> dict[str, int]:
 
 
 def save_message_map(message_map: dict[str, int]) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
     if len(message_map) > 2000:
         keep_keys = sorted(message_map.keys(), key=int)[-2000:]
         message_map = {k: message_map[k] for k in keep_keys}
-    MESSAGE_MAP_FILE.write_text(
+    _atomic_write_text(
+        MESSAGE_MAP_FILE,
         json.dumps(message_map, ensure_ascii=False, indent=2),
-        encoding="utf-8",
     )
 
 
@@ -146,6 +208,23 @@ async def get_admin_display_name(context: ContextTypes.DEFAULT_TYPE) -> str:
 
     context.bot_data["admin_display_name"] = name or "管理员"
     return context.bot_data["admin_display_name"]
+
+
+# Telegram 单条消息上限 4096 字，超了 send_message 会直接失败、消息静默丢失。
+# 按 4000 字切分（留出 HTML 标签余量），逐条发，返回第一条的消息对象。
+def split_text(text: str, limit: int = 4000) -> list[str]:
+    if not text:
+        return [""]
+    return [text[i:i + limit] for i in range(0, len(text), limit)]
+
+
+async def send_long_message(bot, chat_id: int, text: str, parse_mode: str = 'HTML'):
+    first_message = None
+    for chunk in split_text(text):
+        message = await bot.send_message(chat_id=chat_id, text=chunk, parse_mode=parse_mode)
+        if first_message is None:
+            first_message = message
+    return first_message
 
 
 # ── 用户命令 ──────────────────────────────────
@@ -289,9 +368,18 @@ async def admin_restart(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if shutil.which("systemctl") is None:
         await update.message.reply_text("❌ 当前不是 systemd 部署，无法通过 /restart 重启，请手动重启机器人。")
         return
-    await update.message.reply_text("🔄 正在重启...")
-    # 用 Popen 分离进程，避免自身被杀导致异常
-    sp.Popen(["systemctl", "restart", SERVICE_NAME])
+    try:
+        # 用 Popen 分离进程，避免自身被杀导致异常。
+        # Popen 本身只能告诉你有没有成功发出重启命令，服务是不是真的起来了
+        # 要等几秒后用 /status 确认，所以这里不说“已重启”，只说正在重启。
+        proc = sp.Popen(["systemctl", "restart", SERVICE_NAME])
+    except Exception as e:
+        await update.message.reply_text(f"❌ 重启命令发出失败: {e}")
+        return
+    if proc.poll() is not None and proc.returncode not in (0, None):
+        await update.message.reply_text(f"❌ 重启命令失败，退出码 {proc.returncode}，请看日志。")
+        return
+    await update.message.reply_text("🔄 正在重启，请 5 秒后发 /status 确认是否已恢复。")
 
 async def admin_log(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.message.from_user.id != ADMIN_ID:
@@ -322,13 +410,13 @@ async def admin_log(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def admin_stop(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.message.from_user.id != ADMIN_ID:
         return
-    context.bot_data['paused'] = True
+    set_paused(context, True)
     await update.message.reply_text("⏸️ 已暂停，不再转发用户消息。发送 /resume 恢复。")
 
 async def admin_resume(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.message.from_user.id != ADMIN_ID:
         return
-    context.bot_data['paused'] = False
+    set_paused(context, False)
     await update.message.reply_text("▶️ 已恢复，继续转发用户消息。")
 
 
@@ -438,8 +526,8 @@ async def handle_user_message(update: Update, context: ContextTypes.DEFAULT_TYPE
     if user.id == ADMIN_ID and not update.message.reply_to_message:
         return
 
-    # 暂停模式
-    if context.bot_data.get('paused'):
+    # 暂停模式（持久化到 paused.json，重启也不恢复）
+    if get_paused(context):
         return
 
     if user.id in get_banned_users(context):
@@ -462,15 +550,23 @@ async def handle_user_message(update: Update, context: ContextTypes.DEFAULT_TYPE
         admin_text += f"\n{escape(content)}"
 
     try:
-        admin_card = await context.bot.send_message(chat_id=ADMIN_ID, text=admin_text, parse_mode='HTML')
+        # 长消息按 4000 字分片发，超 4096 字也不丢。
+        admin_card = await send_long_message(context.bot, ADMIN_ID, admin_text)
     except Exception as e:
-        # 发送失败不要直接丢掉消息：记日志，并尽量通知管理员转发失败。
+        # 发送失败不要直接丢掉消息：记日志，尽量通知管理员和用户各一次。
         #（与 Worker 版发送后检查 .ok 的做法对等。）
         print(f"[WARN] 转发给管理员失败（用户 {user.id}）: {e}", file=sys.stderr, flush=True)
         try:
             await context.bot.send_message(
                 chat_id=ADMIN_ID,
                 text=f"⚠️ 收到用户 {user.id} 的消息，但转发失败：{e}",
+            )
+        except Exception:
+            pass
+        try:
+            await context.bot.send_message(
+                chat_id=user.id,
+                text="❌ 消息转发失败，请稍后重试。",
             )
         except Exception:
             pass
@@ -534,44 +630,34 @@ async def handle_admin_reply(update: Update, context: ContextTypes.DEFAULT_TYPE)
 # ── 全局错误处理 ──────────────────────────────
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
-    """捕获未处理的异常，通知管理员"""
+    """捕获未处理的异常，通知管理员（节流 + 防循环）"""
     import traceback
     tb = ''.join(traceback.format_exception(context.error))
     print(f"[ERROR] {tb}", file=sys.stderr, flush=True)
-    if update and hasattr(update, 'effective_chat'):
+    if not update or not hasattr(update, 'effective_chat'):
+        return
+    # 节流：60 秒内只通知一次，避免同一类错误反复刷屏。
+    # 通知本身失败也只记日志，不再抛错，避免 error_handler 自己再触发 error_handler。
+    try:
+        now = time.time()
+        last_notified = context.bot_data.get("_last_error_notified_at", 0)
+        if now - last_notified < 60:
+            return
+        context.bot_data["_last_error_notified_at"] = now
         await context.bot.send_message(
             chat_id=ADMIN_ID,
             text=f"⚠️ <b>Bot 异常</b>\n<pre>{escape(tb[-1500:])}</pre>",
             parse_mode='HTML',
         )
+    except Exception as e:
+        print(f"[WARN] 通知管理员异常失败: {e}", file=sys.stderr, flush=True)
 
 
 # ── 入口 ──────────────────────────────────────
 
 def build_application():
-    app = ApplicationBuilder().token(TOKEN).build()
-    app.add_error_handler(error_handler)
-
-    # 用户命令
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("help", help_command))
-    app.add_handler(CommandHandler("about", about_command))
-    app.add_handler(CommandHandler("ping", ping_command))
-    # 管理员命令
-    app.add_handler(CommandHandler("status", admin_status))
-    app.add_handler(CommandHandler("restart", admin_restart))
-    app.add_handler(CommandHandler("log", admin_log))
-    app.add_handler(CommandHandler("stop", admin_stop))
-    app.add_handler(CommandHandler("resume", admin_resume))
-    app.add_handler(CommandHandler("ban", admin_ban))
-    app.add_handler(CommandHandler("unban", admin_unban))
-    app.add_handler(CommandHandler("banlist", admin_banlist))
-    app.add_handler(CommandHandler("who", admin_who))
-    # 消息处理（顺序重要：回复优先匹配）
-    app.add_handler(MessageHandler(filters.REPLY & filters.User(ADMIN_ID), handle_admin_reply))
-    app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, handle_user_message))
-
-    # 启动时注册命令菜单
+    # 启动时注册命令菜单：用 ApplicationBuilder().post_init() 注册，
+    # 不要事后给 app.post_init 赋值，那种写法依赖内部属性，容易失效。
     async def post_init(app):
         user_cmds = [
             BotCommand("start", "开始使用"),
@@ -593,7 +679,27 @@ def build_application():
         await app.bot.set_my_commands(user_cmds, scope=BotCommandScopeDefault())
         await app.bot.set_my_commands(admin_cmds, scope=BotCommandScopeChat(chat_id=ADMIN_ID))
 
-    app.post_init = post_init
+    app = ApplicationBuilder().token(TOKEN).post_init(post_init).build()
+    app.add_error_handler(error_handler)
+
+    # 用户命令
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("help", help_command))
+    app.add_handler(CommandHandler("about", about_command))
+    app.add_handler(CommandHandler("ping", ping_command))
+    # 管理员命令
+    app.add_handler(CommandHandler("status", admin_status))
+    app.add_handler(CommandHandler("restart", admin_restart))
+    app.add_handler(CommandHandler("log", admin_log))
+    app.add_handler(CommandHandler("stop", admin_stop))
+    app.add_handler(CommandHandler("resume", admin_resume))
+    app.add_handler(CommandHandler("ban", admin_ban))
+    app.add_handler(CommandHandler("unban", admin_unban))
+    app.add_handler(CommandHandler("banlist", admin_banlist))
+    app.add_handler(CommandHandler("who", admin_who))
+    # 消息处理（顺序重要：回复优先匹配）
+    app.add_handler(MessageHandler(filters.REPLY & filters.User(ADMIN_ID), handle_admin_reply))
+    app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, handle_user_message))
 
     return app
 
@@ -606,7 +712,8 @@ if __name__ == '__main__':
         app.run_polling()
     elif CHATBOT_MODE == "webhook":
         if not WEBHOOK_URL:
-            raise RuntimeError("CHATBOT_MODE=webhook 时必须设置 CHATBOT_WEBHOOK_URL")
+            print("[ERROR] CHATBOT_MODE=webhook 时必须设置 CHATBOT_WEBHOOK_URL，请检查配置文件。", file=sys.stderr, flush=True)
+            sys.exit(2)
         print(
             f"机器人已启动：webhook 模式，监听 {WEBHOOK_LISTEN}:{WEBHOOK_PORT}/{WEBHOOK_PATH}",
             file=sys.stderr,
@@ -620,4 +727,5 @@ if __name__ == '__main__':
             secret_token=WEBHOOK_SECRET,
         )
     else:
-        raise RuntimeError("CHATBOT_MODE 只能是 polling 或 webhook")
+        print("[ERROR] CHATBOT_MODE 只能是 polling 或 webhook，请检查配置文件。", file=sys.stderr, flush=True)
+        sys.exit(2)

@@ -116,6 +116,12 @@ if ! command -v systemctl >/dev/null 2>&1; then
 fi
 ok "已找到 systemd"
 
+# 必须有 apt-get：后面装 Python 依赖全靠它，没有就是非 Debian/Ubuntu 系统。
+if ! command -v apt-get >/dev/null 2>&1; then
+  die "没有找到 apt-get，本脚本需要 Debian / Ubuntu 系统（Debian 11+ / Ubuntu 22.04+）"
+fi
+ok "已找到 apt-get"
+
 # curl 用来下载程序文件。
 if ! command -v curl >/dev/null 2>&1; then
   warn "没有找到 curl，稍后安装系统依赖时会自动装上"
@@ -298,8 +304,35 @@ fi
 # ── 步骤 4：安装系统依赖 ────────────────────────────────────────────
 step "步骤 4/8：安装系统依赖"
 info "正在更新软件包列表并安装 Python 3、curl 等依赖（需要几分钟）……"
-apt-get update || die "软件包列表更新失败，请检查网络后重试"
-apt-get install -y ca-certificates curl python3 python3-venv python3-pip || die "系统依赖安装失败，请检查网络后重试"
+# apt 网络抖动很常见，失败就重试 3 次，每次间隔 5 秒，不要一次失败就直接死掉。
+_apt_ok=0
+for _attempt in 1 2 3; do
+  if apt-get update; then
+    _apt_ok=1
+    break
+  fi
+  warn "软件包列表更新失败（第 ${_attempt}/3 次），5 秒后重试……"
+  sleep 5
+done
+if [[ "${_apt_ok}" -ne 1 ]]; then
+  die "软件包列表更新失败（已重试 3 次），请检查网络 / apt 源后重试"
+fi
+_apt_ok=0
+for _attempt in 1 2 3; do
+  if apt-get install -y ca-certificates curl python3 python3-venv python3-pip; then
+    _apt_ok=1
+    break
+  fi
+  warn "系统依赖安装失败（第 ${_attempt}/3 次），5 秒后重试……"
+  sleep 5
+done
+if [[ "${_apt_ok}" -ne 1 ]]; then
+  die "系统依赖安装失败（已重试 3 次），请检查网络 / apt 源后重试"
+fi
+# 装完再确认一次，缺了就不要往下走，否则步骤 6 的 venv 会报一串看不懂的错。
+if ! command -v python3 >/dev/null 2>&1 || ! python3 -m venv --help >/dev/null 2>&1; then
+  die "Python 3 / venv 仍不可用，系统依赖安装可能不完整，请检查 apt 安装日志后重试"
+fi
 ok "系统依赖安装完成"
 
 # ── 步骤 5：下载程序文件 ────────────────────────────────────────────
@@ -353,12 +386,12 @@ ok "程序文件已就绪：${APP_DIR}"
 # ── 步骤 6：创建 Python 虚拟环境并安装依赖 ──────────────────────────
 step "步骤 6/8：安装 Python 依赖"
 info "正在创建虚拟环境：${APP_DIR}/venv"
-python3 -m venv "${APP_DIR}/venv"
+python3 -m venv "${APP_DIR}/venv" || die "创建 Python 虚拟环境失败，请检查 python3-venv 是否安装成功"
 info "正在安装依赖（需要几分钟）……"
-"${APP_DIR}/venv/bin/pip" install --upgrade pip
-"${APP_DIR}/venv/bin/pip" install -r "${APP_DIR}/requirements.txt"
+"${APP_DIR}/venv/bin/pip" install --upgrade pip || die "升级 pip 失败，请检查网络（PyPI）后重试"
+"${APP_DIR}/venv/bin/pip" install -r "${APP_DIR}/requirements.txt" || die "安装 Python 依赖失败，请检查网络（PyPI）后重试"
 if [[ "${CHATBOT_MODE}" == "webhook" ]]; then
-  "${APP_DIR}/venv/bin/pip" install -r "${APP_DIR}/requirements-webhook.txt"
+  "${APP_DIR}/venv/bin/pip" install -r "${APP_DIR}/requirements-webhook.txt" || die "安装 Webhook 依赖失败，请检查网络（PyPI）后重试"
 fi
 ok "Python 依赖安装完成"
 

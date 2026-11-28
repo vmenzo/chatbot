@@ -32,12 +32,30 @@ export default {
     } catch {
       return new Response("Bad Request", { status: 400 });
     }
-    await handleUpdate(update, env);
+    // handleUpdate 里的任何意外抛错都不能让 Worker 返回 500：
+    // Telegram 收到 500 会反复重推同一条更新，造成重复转发。
+    // 记一条日志，照常回 200，让这条更新丢弃而不是重推。
+    try {
+      await handleUpdate(update, env);
+    } catch (e) {
+      console.error(`[ERROR] handleUpdate 失败: ${e && e.stack ? e.stack : e}`);
+    }
     return json({ ok: true });
   },
 };
 
 async function handleUpdate(update, env) {
+  // 回调查询（点了内联按钮）：先回 answerCallbackQuery 消掉加载圈，
+  // 本机器人没有内联键盘，直接忽略后续内容，不静默卡住用户。
+  if (update.callback_query) {
+    try {
+      await telegram(env, "answerCallbackQuery", {
+        callback_query_id: update.callback_query.id,
+      });
+    } catch {}
+    return;
+  }
+  // 编辑过的消息：本机器人只处理新消息，编辑不转发也不报错，直接丢弃。
   if (!update.message) return;
   const message = update.message;
   const user = message.from;
@@ -83,7 +101,10 @@ async function handleUserCommand(command, message, env) {
   }
   if (command.name === "ping") {
     await sendMessage(env, message.chat.id, "🏓 Pong! Worker webhook 运行正常。");
+    return;
   }
+  // 未知命令不再静默忽略，给用户一句反馈。
+  await sendMessage(env, message.chat.id, "❓ 未知命令，发送 /help 查看可用命令。");
 }
 
 async function handleAdminCommand(command, message, env) {
@@ -146,7 +167,10 @@ async function handleAdminCommand(command, message, env) {
   if (command.name === "who") {
     const targetId = await extractTargetId(message.reply_to_message, env);
     await sendMessage(env, message.chat.id, targetId ? `识别到用户ID：<code>${targetId}</code>` : "❌ 没有从这条被回复消息里识别到用户ID。");
+    return;
   }
+  // 未知命令不再静默忽略，给管理员一句反馈。
+  await sendMessage(env, message.chat.id, "❓ 未知命令，发送 /help 查看可用命令。");
 }
 
 async function handleUserMessage(message, env) {
@@ -165,15 +189,29 @@ async function handleUserMessage(message, env) {
   const content = message.text || message.caption;
   if (content) adminText += `\n${escapeHtml(content)}`;
 
-  const card = await sendMessage(env, adminId, adminText);
-  // 发送失败时直接返回，不要碰 card.result（失败时它是 undefined），
-  // 否则抛错会让 Worker 返回 500，Telegram 反复重推同一条更新
-  if (!card.ok) return;
+  const card = await sendLongMessage(env, adminId, adminText);
+  // 发送失败时不要碰 card.result（失败时它是 undefined），
+  // 也不要静默丢掉：尽量通知管理员和用户各一次，通知本身失败就放弃，
+  // 不要抛错让 Worker 返回 500、Telegram 反复重推同一条更新。
+  if (!card.ok) {
+    try {
+      await sendMessage(env, adminId, `⚠️ 收到用户 ${message.from.id} 的消息，但转发失败：${card.description || "unknown error"}`);
+    } catch {}
+    try {
+      await sendMessage(env, message.chat.id, "❌ 消息转发失败，请稍后重试。");
+    } catch {}
+    return;
+  }
   await rememberAdminMessage(env, card.result.message_id, message.from.id);
 
   if (!message.text) {
     const copied = await copyMessage(env, adminId, message.chat.id, message.message_id);
-    if (!copied.ok) return;
+    if (!copied.ok) {
+      try {
+        await sendMessage(env, adminId, `⚠️ 用户 ${message.from.id} 的媒体消息转发失败：${copied.description || "unknown error"}`);
+      } catch {}
+      return;
+    }
     await rememberAdminMessage(env, copied.result.message_id, message.from.id);
   }
 }
@@ -278,6 +316,29 @@ async function sendMessage(env, chatId, text) {
     text,
     parse_mode: "HTML",
   });
+}
+
+// Telegram 单条消息上限 4096 字，超了 sendMessage 会直接失败、消息静默丢失。
+// 按 4000 字切分（留出 HTML 标签余量），逐条发，任何一条失败就返回失败。
+function chunkText(text, limit = 4000) {
+  const chunks = [];
+  for (let i = 0; i < text.length; i += limit) {
+    chunks.push(text.slice(i, i + limit));
+  }
+  return chunks.length ? chunks : [""];
+}
+
+async function sendLongMessage(env, chatId, text) {
+  const chunks = chunkText(text);
+  let firstResult = null;
+  for (const chunk of chunks) {
+    const result = await sendMessage(env, chatId, chunk);
+    if (!firstResult) firstResult = result;
+    if (!result.ok) return { ok: false, description: result.description, result: firstResult ? firstResult.result : undefined };
+  }
+  // 返回形状和 sendMessage 一致：{ ok, result: { message_id, ... } }，
+  // 调用方直接用 card.result.message_id 就行。
+  return { ok: true, result: firstResult ? firstResult.result : undefined };
 }
 
 async function copyMessage(env, chatId, fromChatId, messageId) {

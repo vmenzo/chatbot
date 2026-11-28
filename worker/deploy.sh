@@ -73,26 +73,44 @@ die() {
 # ── 步骤 1：检查运行环境 ────────────────────────────────────────────
 step "步骤 1/9：检查运行环境"
 
-# Node.js 和 npm：用来安装和运行 Wrangler。
-if ! command -v node >/dev/null 2>&1; then
-  die "没有找到 node，请先安装 Node.js 18+（https://nodejs.org），再重新运行"
+# Node.js / npm / curl：用来安装和运行 Wrangler、调用 Telegram 接口。
+# 缺了先尝试自动安装，装不上再报错让你手动装，不再一上来就死掉。
+if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
+  info "缺少 node / npm / curl，正在尝试自动安装……"
+  if command -v apt-get >/dev/null 2>&1; then
+    # Debian / Ubuntu：用 apt 装。需要 root 或 sudo。
+    _sudo=""
+    if [[ "${EUID}" -ne 0 ]]; then
+      if command -v sudo >/dev/null 2>&1; then
+        _sudo="sudo"
+      else
+        die "没有找到 node / npm / curl，且当前不是 root、也没有 sudo，请先手动安装 Node.js 18+（https://nodejs.org），再重新运行"
+      fi
+    fi
+    ${_sudo} apt-get update || die "apt-get update 失败，请检查网络后重试"
+    ${_sudo} apt-get install -y nodejs npm curl || die "自动安装 node / npm / curl 失败，请手动安装 Node.js 18+（https://nodejs.org），再重新运行"
+  elif command -v brew >/dev/null 2>&1; then
+    # macOS：用 Homebrew 装。
+    brew install node curl || die "brew 安装 node / curl 失败，请手动安装 Node.js 18+（https://nodejs.org），再重新运行"
+  else
+    die "没有找到 node / npm / curl，且无法自动安装（没有 apt-get / brew），请先手动安装 Node.js 18+（https://nodejs.org），再重新运行"
+  fi
+  # 自动安装后重新确认，缺了就是装失败了，不要往下走。
+  if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
+    die "自动安装后仍缺少 node / npm / curl，请手动安装 Node.js 18+（https://nodejs.org），再重新运行"
+  fi
+  ok "已自动安装 node / npm / curl"
 fi
-if ! command -v npm >/dev/null 2>&1; then
-  die "没有找到 npm，请先安装 Node.js 18+（npm 随 Node.js 一起安装），再重新运行"
-fi
+
 # Wrangler 4 要求 Node.js 18+，版本太低到装依赖时才报错，不如现在就说清楚。
+# 注意：旧版 Ubuntu/Debian 的 apt 自带 Node 可能只有 12/16，装完版本还是不够，
+# 这时不要继续，直接报错，让用户用 NodeSource 装 20/22 LTS。
 NODE_VERSION="$(node --version 2>/dev/null || echo "v0")"
 NODE_MAJOR="$(printf '%s' "${NODE_VERSION}" | sed 's/^v//; s/\..*//')"
 if ! [[ "${NODE_MAJOR}" =~ ^[0-9]+$ ]] || (( NODE_MAJOR < 18 )); then
-  die "Node.js 版本太低：当前是 ${NODE_VERSION}，需要 18+（https://nodejs.org）"
+  die "Node.js 版本太低：当前是 ${NODE_VERSION}，需要 18+。apt 自带的 Node 太旧时，请用 NodeSource 安装 20/22 LTS（https://nodejs.org），再重新运行"
 fi
 ok "已找到 Node.js $(node --version) 和 npm"
-
-# curl：用来调用 Telegram 接口设置 webhook 和命令菜单。
-if ! command -v curl >/dev/null 2>&1; then
-  die "没有找到 curl，请先安装 curl 再重新运行"
-fi
-ok "已找到 curl"
 
 # 必须在 worker 目录运行：这里要有 package.json 和 src/index.js。
 if [[ ! -f "package.json" ]]; then
@@ -224,7 +242,16 @@ if [[ ! -d "node_modules" ]]; then
   info "正在安装依赖（Wrangler 等，需要几分钟）……"
   npm install --no-package-lock || die "依赖安装失败，请检查网络后重试"
 else
-  info "依赖已安装，跳过 npm install"
+  # node_modules 存在就跳过会装到旧版 Wrangler：先检查版本，低于 4 就重装，
+  # 否则以后 Wrangler 升级了、本地还是旧版，部署行为会悄悄不一致。
+  _installed_wrangler_version="$(./node_modules/.bin/wrangler --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)"
+  _installed_wrangler_major="$(printf '%s' "${_installed_wrangler_version}" | cut -d. -f1)"
+  if [[ -z "${_installed_wrangler_version}" || ! "${_installed_wrangler_major}" =~ ^[0-9]+$ || "${_installed_wrangler_major}" -lt 4 ]]; then
+    info "本地 Wrangler 版本过旧（${_installed_wrangler_version:-未找到}），正在重新安装依赖……"
+    npm install --no-package-lock || die "依赖安装失败，请检查网络后重试"
+  else
+    info "依赖已安装，Wrangler ${_installed_wrangler_version}，跳过 npm install"
+  fi
 fi
 # 直接用本地安装的 Wrangler，不经过 npx，避免它去网上再下载一份。
 WRANGLER="${SCRIPT_DIR}/node_modules/.bin/wrangler"
@@ -357,11 +384,25 @@ else
 fi
 
 if [[ -z "${WORKER_URL}" ]]; then
-  echo "  无法自动识别 Worker URL，部署本身可能已成功。"
-  echo "  请去 Cloudflare 控制台查看 Worker 地址，再手动设置 Telegram webhook。"
-  echo "  Webhook Secret 已经以加密 secret 的形式保存在 Cloudflare，不会显示在这里；"
-  echo "  如需更换，重新运行 deploy.sh（留空会自动生成新的）即可。"
-  exit 1
+  # 部署本身已经成功了（wrangler deploy 没报错），只是没从输出里识别出 URL。
+  # 以前这里直接 exit 1，让人以为部署失败了，而且 webhook 也没设，机器人半坏。
+  # 现在先让用户手动贴一下 Worker 地址，贴了就继续设 webhook；不贴也不算失败，
+  # 打印手动设 webhook 的方法后正常退出，部署结果不受影响。
+  echo "  无法自动识别 Worker URL，但部署本身已经成功了。"
+  echo "  请去 Cloudflare 控制台复制 Worker 地址，贴到下面（留空跳过，稍后手动设 webhook）。"
+  read -r -p "  Worker 地址 [留空跳过]: " WORKER_URL_INPUT || true
+  WORKER_URL="${WORKER_URL_INPUT//[[:space:]]/}"
+  WORKER_URL="${WORKER_URL%/}"
+  if [[ -z "${WORKER_URL}" ]]; then
+    echo
+    echo "  Worker 已部署，webhook 还没设，机器人暂时收不到消息。"
+    echo "  手动设置方法：先去 Cloudflare 控制台复制 Worker 地址，"
+    echo "  再运行：curl \"https://api.telegram.org/bot<你的Token>/setWebhook\" -d \"url=https://你的Worker地址/<secret>\""
+    echo "  Webhook Secret 已经以加密 secret 的形式保存在 Cloudflare，不会显示在这里；"
+    echo "  如需更换，重新运行 deploy.sh（留空会自动生成新的）即可。"
+    echo "  部署已完成，退出码 0。"
+    exit 0
+  fi
 fi
 ok "Worker 已部署：${WORKER_URL}"
 
