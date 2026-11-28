@@ -9,7 +9,7 @@
 set -euo pipefail
 
 # 开源仓库地址（发布到 GitHub 后替换为你的用户名和仓库名）
-REPO_RAW_URL="${REPO_RAW_URL:-https://raw.githubusercontent.com/YOUR_USERNAME/tg-relay-bot/main}"
+REPO_RAW_URL="${REPO_RAW_URL:-https://raw.githubusercontent.com/vmenzo/chatbot/main}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || pwd)"
 

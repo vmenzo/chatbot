@@ -7,7 +7,7 @@
 
 set -euo pipefail
 
-REPO_RAW_URL="${REPO_RAW_URL:-https://raw.githubusercontent.com/YOUR_USERNAME/tg-relay-bot/main/cf-worker}"
+REPO_RAW_URL="${REPO_RAW_URL:-https://raw.githubusercontent.com/vmenzo/chatbot/main/cf-worker}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || pwd)"
 WORK_DIR=""
 
