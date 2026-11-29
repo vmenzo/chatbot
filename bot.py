@@ -32,6 +32,8 @@ logging.basicConfig(
     stream=sys.stderr,
 )
 logger = logging.getLogger("tg-relay-bot")
+# 降低 httpx 日志级别，防止 Bot Token 明文打印到系统日志中
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -432,6 +434,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.message or not update.message.from_user:
         return
     if update.message.from_user.id == ADMIN_ID:
+        await register_admin_commands(context.bot)
         await update.message.reply_text(ADMIN_GREETING)
         return
     if await check_banned_user(update):
@@ -860,29 +863,43 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
 
 # ================= 启动入口 =================
 
+USER_COMMANDS = [
+    BotCommand("start", "开始使用"),
+    BotCommand("help", "使用说明"),
+    BotCommand("about", "关于"),
+    BotCommand("ping", "检查在线"),
+]
+ADMIN_COMMANDS = USER_COMMANDS + [
+    BotCommand("ban", "封禁用户"),
+    BotCommand("unban", "解封用户"),
+    BotCommand("banlist", "封禁列表"),
+    BotCommand("status", "运行状态"),
+    BotCommand("log", "最近日志"),
+    BotCommand("stop", "暂停转发"),
+    BotCommand("resume", "恢复转发"),
+    BotCommand("restart", "重启服务"),
+]
+
+
+async def register_admin_commands(bot) -> None:
+    """安全注册管理员专属菜单（若管理员尚未向机器人发过 /start，跳过而不崩溃）"""
+    try:
+        await bot.set_my_commands(ADMIN_COMMANDS, scope=BotCommandScopeChat(chat_id=ADMIN_ID))
+    except BadRequest as e:
+        logger.warning("暂无法为管理员 %s 注册专属菜单（请先向机器人发送 /start）: %s", ADMIN_ID, e)
+
+
 async def post_init(app):
     # 若从 Webhook 切回 Polling，主动清理旧 Webhook 避免 Conflict 报错
     if RUN_MODE == "polling":
         await app.bot.delete_webhook(drop_pending_updates=False)
 
-    user_cmds = [
-        BotCommand("start", "开始使用"),
-        BotCommand("help", "使用说明"),
-        BotCommand("about", "关于"),
-        BotCommand("ping", "检查在线"),
-    ]
-    admin_cmds = user_cmds + [
-        BotCommand("ban", "封禁用户"),
-        BotCommand("unban", "解封用户"),
-        BotCommand("banlist", "封禁列表"),
-        BotCommand("status", "运行状态"),
-        BotCommand("log", "最近日志"),
-        BotCommand("stop", "暂停转发"),
-        BotCommand("resume", "恢复转发"),
-        BotCommand("restart", "重启服务"),
-    ]
-    await app.bot.set_my_commands(user_cmds, scope=BotCommandScopeDefault())
-    await app.bot.set_my_commands(admin_cmds, scope=BotCommandScopeChat(chat_id=ADMIN_ID))
+    try:
+        await app.bot.set_my_commands(USER_COMMANDS, scope=BotCommandScopeDefault())
+    except BadRequest as e:
+        logger.warning("注册默认用户菜单失败: %s", e)
+
+    await register_admin_commands(app.bot)
 
 
 def main() -> None:

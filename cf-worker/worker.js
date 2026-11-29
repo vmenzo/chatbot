@@ -318,6 +318,7 @@ async function handleCommand(msg, cmd, argStr, cfg, kv) {
   // ── 通用 / 用户命令 ──
   if (cmd === "start") {
     if (isAdmin) {
+      await registerAdminCommands(cfg);
       await sendText(cfg.token, uid, cfg.adminGreeting);
     } else {
       await upsertUser(kv, msg.from, nowStr);
@@ -635,6 +636,29 @@ async function handleUpdate(update, env) {
 
 // ================= Webhook 注册接口 =================
 
+const USER_COMMANDS = [
+  { command: "start", description: "开始使用" },
+  { command: "help", description: "使用说明" },
+  { command: "about", description: "关于" },
+  { command: "ping", description: "检查在线" },
+];
+const ADMIN_COMMANDS = [
+  ...USER_COMMANDS,
+  { command: "ban", description: "封禁用户" },
+  { command: "unban", description: "解封用户" },
+  { command: "banlist", description: "封禁列表" },
+  { command: "status", description: "运行状态" },
+  { command: "stop", description: "暂停转发" },
+  { command: "resume", description: "恢复转发" },
+];
+
+async function registerAdminCommands(cfg) {
+  return tgApi(cfg.token, "setMyCommands", {
+    commands: ADMIN_COMMANDS,
+    scope: { type: "chat", chat_id: cfg.adminId },
+  });
+}
+
 async function registerWebhookAndCommands(url, cfg) {
   const webhookUrl = `${url.origin}/webhook`;
   const payload = {
@@ -646,31 +670,11 @@ async function registerWebhookAndCommands(url, cfg) {
   }
 
   const setWh = await tgApi(cfg.token, "setWebhook", payload);
-
-  const userCmds = [
-    { command: "start", description: "开始使用" },
-    { command: "help", description: "使用说明" },
-    { command: "about", description: "关于" },
-    { command: "ping", description: "检查在线" },
-  ];
-  const adminCmds = [
-    ...userCmds,
-    { command: "ban", description: "封禁用户" },
-    { command: "unban", description: "解封用户" },
-    { command: "banlist", description: "封禁列表" },
-    { command: "status", description: "运行状态" },
-    { command: "stop", description: "暂停转发" },
-    { command: "resume", description: "恢复转发" },
-  ];
-
   const setUserCmds = await tgApi(cfg.token, "setMyCommands", {
-    commands: userCmds,
+    commands: USER_COMMANDS,
     scope: { type: "default" },
   });
-  const setAdminCmds = await tgApi(cfg.token, "setMyCommands", {
-    commands: adminCmds,
-    scope: { type: "chat", chat_id: cfg.adminId },
-  });
+  const setAdminCmds = await registerAdminCommands(cfg);
 
   return {
     ok: Boolean(setWh.ok),
