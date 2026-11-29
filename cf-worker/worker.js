@@ -572,7 +572,7 @@ async function handleUserMessage(msg, cfg, kv) {
   const displayName = escapeHtml(getDisplayName(user));
   const usernameText = user.username ? ` (@${escapeHtml(user.username)})` : "";
   const header =
-    `👤 ${displayName}${usernameText} [${user.id}]\n` +
+    `👤 <a href="tg://user?id=${user.id}">${displayName}</a>${usernameText} [${user.id}]\n` +
     `<u>🕐 时间：${nowStr}</u>`;
 
   let adminText = header;

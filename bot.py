@@ -773,7 +773,7 @@ async def handle_user_message(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     # 卡片中显式包含可复制的 ID，同时作为第 2 层正则兜底
     header = (
-        f"👤 {safe_name}{username_text} [{user.id}]\n"
+        f"👤 <a href='tg://user?id={user.id}'>{safe_name}</a>{username_text} [{user.id}]\n"
         f"<u>🕐 时间：{local_time}</u>"
     )
     admin_text = header
