@@ -9,7 +9,7 @@
  * - 支持 X-Telegram-Bot-Api-Secret-Token 鉴权与一键 /registerWebhook 注册
  */
 
-const ID_LINE_REGEX = /(?:^|\s)ID:\s*(\d+)\b/;
+const ID_LINE_REGEX = /(?:ID:\s*|\[)(\d+)\b/;
 const CMD_REGEX = /^\/([a-zA-Z0-9_]+)(?:@[a-zA-Z0-9_]+)?(?:\s+([\s\S]*))?$/;
 
 const DEFAULTS = {
@@ -572,8 +572,8 @@ async function handleUserMessage(msg, cfg, kv) {
   const displayName = escapeHtml(getDisplayName(user));
   const usernameText = user.username ? ` (@${escapeHtml(user.username)})` : "";
   const header =
-    `<b><a href="tg://user?id=${user.id}">${displayName}</a></b>${usernameText}\n` +
-    `ID: <code>${user.id}</code> | <code>${nowStr}</code>`;
+    `👤 ${displayName}${usernameText} [${user.id}]\n` +
+    `<u>🕐 时间：${nowStr}</u>`;
 
   let adminText = header;
   const rawContent = msg.text || msg.caption || "";

@@ -336,14 +336,14 @@ def get_storage() -> BotStorage:
 
 # ================= 核心工具函数 =================
 
-ID_LINE_PATTERN = re.compile(r"(?:^|\s)ID:\s*(\d+)\b")
+ID_LINE_PATTERN = re.compile(r"(?:ID:\s*|\[)(\d+)\b")
 
 
 def resolve_target_user_id(reply_to, store: BotStorage) -> int | None:
     """
     三层兜底识别目标用户 ID：
     1. SQLite msg_map 映射表（支持卡片消息 & 媒体消息，完全不受用户隐私设置影响）
-    2. 卡片文本/说明中的显式 `ID: 123456` 正则匹配
+    2. 卡片文本/说明中的显式 ID 正则匹配（`ID: 123456` 或 `[123456]`）
     3. Telegram 实体中的 text_mention / text_link（兼容旧版历史消息）
     """
     if reply_to is None:
@@ -773,8 +773,8 @@ async def handle_user_message(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     # 卡片中显式包含可复制的 ID，同时作为第 2 层正则兜底
     header = (
-        f"<b><a href='tg://user?id={user.id}'>{safe_name}</a></b>{username_text}\n"
-        f"ID: <code>{user.id}</code> | <code>{local_time}</code>"
+        f"👤 {safe_name}{username_text} [{user.id}]\n"
+        f"<u>🕐 时间：{local_time}</u>"
     )
     admin_text = header
     if msg.text or msg.caption:
